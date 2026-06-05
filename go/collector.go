@@ -88,7 +88,12 @@ func collect(cfg ldapConfig, verbose bool) ([]Edge, error) {
 			return nil, fmt.Errorf("bind as %q failed: %w", cfg.Username, err)
 		}
 	} else {
-		logf("No username supplied; attempting unauthenticated bind")
+		// No explicit credentials: authenticate as the current Windows logon
+		// via SSPI/Kerberos, matching the PowerShell collector's default.
+		logf("No username supplied; using integrated Windows authentication")
+		if err := integratedBind(conn, cfg.Server); err != nil {
+			return nil, err
+		}
 	}
 
 	base := cfg.SearchBase

@@ -5,9 +5,11 @@ Active Directory manager-subordinate relationships as BloodHound
 [OpenGraph](https://bloodhound.specterops.io/opengraph/overview) `ManagerOf`
 edges.
 
-Unlike the PowerShell version — which uses Windows integrated authentication via
-`System.DirectoryServices` — this port connects over LDAP/LDAPS with an explicit
-bind, so it runs from any platform (Linux, macOS, Windows).
+It connects over LDAP/LDAPS and runs on any platform. On **Windows**, when no
+credentials are supplied it authenticates as the current logon session via
+SSPI/Kerberos — the same passwordless integrated auth the PowerShell version got
+from `System.DirectoryServices`. On other platforms (or to use a different
+identity) pass `-username`/`-password` for an explicit bind.
 
 ## Build
 
@@ -21,7 +23,10 @@ This produces a single static-ish binary with no runtime dependencies.
 ## Usage
 
 ```bash
-# Search the whole domain via a DC, authenticating with a UPN
+# Windows, integrated auth as the current logon (no credentials needed)
+managerofhound.exe -server dc01.north.sevenkingdoms.local
+
+# Explicit bind with a UPN (any platform)
 ./managerofhound \
   -server dc01.north.sevenkingdoms.local \
   -username "arya.stark@north.sevenkingdoms.local" \
@@ -46,7 +51,7 @@ This produces a single static-ish binary with no runtime dependencies.
 | `-port`       | LDAP port. Defaults to `389`, or `636` with `-ssl`.                      |
 | `-ssl`        | Connect using LDAPS.                                                      |
 | `-insecure`   | Skip TLS certificate verification (with `-ssl`).                         |
-| `-username`   | Bind user: UPN, `DOMAIN\user`, or DN. Omit for an unauthenticated bind.  |
+| `-username`   | Bind user: UPN, `DOMAIN\user`, or DN. Omit on Windows to use integrated auth. |
 | `-password`   | Bind password.                                                           |
 | `-searchbase` | Base DN to search. Defaults to the domain's `defaultNamingContext`.      |
 | `-output`     | Directory for the output file. Defaults to the current directory.        |
@@ -71,7 +76,8 @@ Ingest the file into BloodHound v8.0+ the same way as the PowerShell output.
 
 ## How it works
 
-1. Connects to the DC and (optionally) binds with the supplied credentials.
+1. Connects to the DC and binds: explicit credentials when `-username` is given,
+   otherwise integrated SSPI/Kerberos auth as the current Windows logon.
 2. Resolves the search base from the RootDSE `defaultNamingContext` when one is
    not supplied.
 3. Runs a paged search for `(&(objectCategory=person)(objectClass=user)(manager=*))`,
