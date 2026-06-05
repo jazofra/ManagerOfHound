@@ -6,6 +6,7 @@ import (
 	"log"
 	"net"
 	"strconv"
+	"strings"
 
 	"github.com/go-ldap/ldap/v3"
 )
@@ -63,8 +64,10 @@ type ldapConfig struct {
 	Port       int    // LDAP port (389 / 636)
 	UseSSL     bool   // use LDAPS
 	SkipVerify bool   // skip TLS certificate verification
-	Username   string // bind user (UPN, DOMAIN\user, or DN); empty for anonymous
+	Username   string // bind user (UPN, DOMAIN\user, or DN); empty for integrated auth
 	Password   string // bind password
+	Domain     string // NTLM domain (parsed from Username when empty)
+	NTLM       bool   // use NTLM bind instead of simple/integrated bind
 	SearchBase string // base DN; resolved from RootDSE when empty
 }
 
@@ -83,17 +86,8 @@ func collect(cfg ldapConfig, verbose bool) ([]Edge, error) {
 	}
 	defer conn.Close()
 
-	if cfg.Username != "" {
-		if err := conn.Bind(cfg.Username, cfg.Password); err != nil {
-			return nil, fmt.Errorf("bind as %q failed: %w", cfg.Username, err)
-		}
-	} else {
-		// No explicit credentials: authenticate as the current Windows logon
-		// via SSPI/Kerberos, matching the PowerShell collector's default.
-		logf("No username supplied; using integrated Windows authentication")
-		if err := integratedBind(conn, cfg.Server); err != nil {
-			return nil, err
-		}
+	if err := authenticate(conn, cfg, logf); err != nil {
+		return nil, err
 	}
 
 	base := cfg.SearchBase
@@ -116,6 +110,56 @@ func collect(cfg ldapConfig, verbose bool) ([]Edge, error) {
 	}
 
 	return buildEdges(records, lookup, logf), nil
+}
+
+// authenticate binds the connection using the configured method:
+//
+//   - NTLM bind when -ntlm is set (works over a tunnel where Kerberos cannot
+//     resolve an SPN, e.g. ZPA/VPN to a non-joined client);
+//   - simple bind when a username is supplied without -ntlm;
+//   - integrated SSPI/Kerberos auth (current Windows logon) otherwise,
+//     matching the PowerShell collector's default.
+func authenticate(conn *ldap.Conn, cfg ldapConfig, logf func(string, ...any)) error {
+	switch {
+	case cfg.NTLM:
+		if cfg.Username == "" {
+			return fmt.Errorf("-ntlm requires -username")
+		}
+		domain, user := splitDomainUser(cfg.Username, cfg.Domain)
+		logf("NTLM bind as %s\\%s", domain, user)
+		if err := conn.NTLMBind(domain, user, cfg.Password); err != nil {
+			return fmt.Errorf("NTLM bind as %q failed: %w", cfg.Username, err)
+		}
+	case cfg.Username != "":
+		logf("Simple bind as %s", cfg.Username)
+		if err := conn.Bind(cfg.Username, cfg.Password); err != nil {
+			return fmt.Errorf("simple bind as %q failed (the DC may require LDAPS via -ssl, or try -ntlm): %w", cfg.Username, err)
+		}
+	default:
+		logf("No username supplied; using integrated Windows authentication")
+		if err := integratedBind(conn, cfg.Server); err != nil {
+			return fmt.Errorf("%w\n  hint: integrated Kerberos needs a domain-joined host with a reachable KDC; over a tunnel/VPN use -username with -ntlm instead", err)
+		}
+	}
+	return nil
+}
+
+// splitDomainUser derives the NTLM domain and bare account name from an explicit
+// domain plus a username that may be in DOMAIN\user, user@domain, or bare form.
+func splitDomainUser(username, domain string) (string, string) {
+	if i := strings.IndexByte(username, '\\'); i >= 0 {
+		if domain == "" {
+			domain = username[:i]
+		}
+		return domain, username[i+1:]
+	}
+	if i := strings.IndexByte(username, '@'); i >= 0 {
+		if domain == "" {
+			domain = username[i+1:]
+		}
+		return domain, username[:i]
+	}
+	return domain, username
 }
 
 // dial opens a connection to the directory server, using LDAPS when requested.

@@ -99,6 +99,27 @@ func TestBuildEdgesLookupFailureSkips(t *testing.T) {
 	}
 }
 
+func TestSplitDomainUser(t *testing.T) {
+	cases := []struct {
+		username, domain  string
+		wantDom, wantUser string
+	}{
+		{`CORP\alice`, "", "CORP", "alice"},
+		{`CORP\alice`, "OTHER", "OTHER", "alice"}, // explicit domain wins
+		{"alice@corp.net", "", "corp.net", "alice"},
+		{"alice@corp.net", "CORP", "CORP", "alice"},
+		{"alice", "CORP", "CORP", "alice"},
+		{"alice", "", "", "alice"},
+	}
+	for _, c := range cases {
+		dom, user := splitDomainUser(c.username, c.domain)
+		if dom != c.wantDom || user != c.wantUser {
+			t.Errorf("splitDomainUser(%q,%q) = (%q,%q), want (%q,%q)",
+				c.username, c.domain, dom, user, c.wantDom, c.wantUser)
+		}
+	}
+}
+
 // TestGraphJSONShape verifies the marshaled document matches the OpenGraph shape
 // produced by the PowerShell collector: a metadata.source_kind, a graph with an
 // empty (non-null) nodes array, and edges with start/end/kind.

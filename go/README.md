@@ -5,11 +5,18 @@ Active Directory manager-subordinate relationships as BloodHound
 [OpenGraph](https://bloodhound.specterops.io/opengraph/overview) `ManagerOf`
 edges.
 
-It connects over LDAP/LDAPS and runs on any platform. On **Windows**, when no
-credentials are supplied it authenticates as the current logon session via
-SSPI/Kerberos — the same passwordless integrated auth the PowerShell version got
-from `System.DirectoryServices`. On other platforms (or to use a different
-identity) pass `-username`/`-password` for an explicit bind.
+It connects over LDAP/LDAPS and runs on any platform.
+
+### Authentication
+
+| Scenario | Use |
+| -------- | --- |
+| Domain-joined Windows host, reachable KDC | **Integrated** (default): omit credentials. Authenticates as the current logon via SSPI/Kerberos — the passwordless auth the PowerShell version got from `System.DirectoryServices`. |
+| Over a tunnel/VPN (e.g. ZPA), or a non-joined host where Kerberos has no SPN | **NTLM**: `-ntlm -username DOMAIN\user`. NTLM does not need SPN/Kerberos resolution, so it works where integrated auth fails with *"target is unknown or unreachable"*. |
+| LDAPS available, simple credentials | **Simple bind**: `-username ... -ssl`. (Plain LDAP simple binds are often refused by AD's signing policy — prefer `-ssl` or `-ntlm`.) |
+
+If `-password` is omitted, you'll be prompted for it without echo (keeping it out
+of shell history).
 
 ## Build
 
@@ -23,24 +30,21 @@ This produces a single static-ish binary with no runtime dependencies.
 ## Usage
 
 ```bash
-# Windows, integrated auth as the current logon (no credentials needed)
+# Domain-joined Windows, integrated auth as the current logon (no credentials)
 managerofhound.exe -server dc01.north.sevenkingdoms.local
 
-# Explicit bind with a UPN (any platform)
-./managerofhound \
-  -server dc01.north.sevenkingdoms.local \
-  -username "arya.stark@north.sevenkingdoms.local" \
-  -password '...'
+# Over a tunnel/VPN where Kerberos fails: NTLM (you'll be prompted for password)
+managerofhound.exe -server ad005.onehc.net -ntlm -username 'ONEHC\z004fkuk'
 
-# LDAPS, scoped to a specific OU, writing to a chosen directory
+# Explicit simple bind with a UPN over LDAPS, scoped to an OU
 ./managerofhound \
   -server dc01.north.sevenkingdoms.local -ssl \
-  -username 'NORTH\arya.stark' -password '...' \
+  -username "arya.stark@north.sevenkingdoms.local" \
   -searchbase "CN=Users,DC=north,DC=sevenkingdoms,DC=local" \
   -output /tmp/out
 
 # Print JSON to stdout instead of a file
-./managerofhound -server dc01 -username u -password p -stdout
+./managerofhound -server dc01 -ntlm -username 'CORP\u' -stdout
 ```
 
 ### Flags
@@ -52,7 +56,9 @@ managerofhound.exe -server dc01.north.sevenkingdoms.local
 | `-ssl`        | Connect using LDAPS.                                                      |
 | `-insecure`   | Skip TLS certificate verification (with `-ssl`).                         |
 | `-username`   | Bind user: UPN, `DOMAIN\user`, or DN. Omit on Windows to use integrated auth. |
-| `-password`   | Bind password.                                                           |
+| `-password`   | Bind password. Prompted securely (no echo) if omitted.                  |
+| `-ntlm`       | Authenticate with NTLM (with `-username`). Works over a tunnel where Kerberos has no SPN. |
+| `-domain`     | NTLM domain. Parsed from `-username` (`DOMAIN\user` / `user@domain`) when omitted. |
 | `-searchbase` | Base DN to search. Defaults to the domain's `defaultNamingContext`.      |
 | `-output`     | Directory for the output file. Defaults to the current directory.        |
 | `-filename`   | Output filename. Defaults to `OpenGraph_ManagerOf_<timestamp>.json`.     |
@@ -76,8 +82,8 @@ Ingest the file into BloodHound v8.0+ the same way as the PowerShell output.
 
 ## How it works
 
-1. Connects to the DC and binds: explicit credentials when `-username` is given,
-   otherwise integrated SSPI/Kerberos auth as the current Windows logon.
+1. Connects to the DC and binds: NTLM (`-ntlm`) or simple bind when `-username`
+   is given, otherwise integrated SSPI/Kerberos auth as the current Windows logon.
 2. Resolves the search base from the RootDSE `defaultNamingContext` when one is
    not supplied.
 3. Runs a paged search for `(&(objectCategory=person)(objectClass=user)(manager=*))`,
