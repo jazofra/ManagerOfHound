@@ -6,6 +6,7 @@ import (
 	"log"
 	"net"
 	"strconv"
+	"strings"
 
 	"github.com/go-ldap/ldap/v3"
 )
@@ -91,7 +92,17 @@ func collect(cfg ldapConfig, verbose bool) ([]Edge, error) {
 		// No explicit credentials: authenticate as the current Windows logon
 		// via SSPI/Kerberos, matching the PowerShell collector's default.
 		logf("No username supplied; using integrated Windows authentication")
-		if err := integratedBind(conn, cfg.Server); err != nil {
+		spnHost := cfg.Server
+		if dnsHostName, err := rootDSEAttribute(conn, "dnsHostName"); err == nil && dnsHostName != "" {
+			spnHost = dnsHostName
+			logf("Using RootDSE dnsHostName for SSPI target: %s", spnHost)
+		} else if err != nil {
+			logf("Could not read RootDSE dnsHostName before bind: %v; using -server for SSPI target", err)
+		}
+		if state, ok := conn.TLSConnectionState(); ok && len(state.PeerCertificates) > 0 {
+			logf("Using TLS channel binding for integrated authentication")
+		}
+		if err := integratedBind(conn, spnHost); err != nil {
 			return nil, err
 		}
 	}
@@ -138,11 +149,23 @@ func dial(cfg ldapConfig) (*ldap.Conn, error) {
 
 // defaultNamingContext reads the domain base DN from the server's RootDSE.
 func defaultNamingContext(conn *ldap.Conn) (string, error) {
+	dnc, err := rootDSEAttribute(conn, "defaultNamingContext")
+	if err != nil {
+		return "", err
+	}
+	if dnc == "" {
+		return "", fmt.Errorf("defaultNamingContext attribute is empty")
+	}
+	return dnc, nil
+}
+
+// rootDSEAttribute reads a single attribute from the server's RootDSE.
+func rootDSEAttribute(conn *ldap.Conn, attr string) (string, error) {
 	req := ldap.NewSearchRequest(
 		"",
 		ldap.ScopeBaseObject, ldap.NeverDerefAliases, 0, 0, false,
 		"(objectClass=*)",
-		[]string{"defaultNamingContext"},
+		[]string{attr},
 		nil,
 	)
 	res, err := conn.Search(req)
@@ -152,11 +175,7 @@ func defaultNamingContext(conn *ldap.Conn) (string, error) {
 	if len(res.Entries) == 0 {
 		return "", fmt.Errorf("RootDSE returned no entries")
 	}
-	dnc := res.Entries[0].GetAttributeValue("defaultNamingContext")
-	if dnc == "" {
-		return "", fmt.Errorf("defaultNamingContext attribute is empty")
-	}
-	return dnc, nil
+	return strings.TrimSpace(res.Entries[0].GetAttributeValue(attr)), nil
 }
 
 // userFilter selects person/user objects that have a manager assigned.
